@@ -52,8 +52,8 @@ weight = 1
 
 ```mermaid
 flowchart TD
-    REQ[Request] --> CHECK{context.len() < bypass_threshold?}
-    CHECK -->|Yes, bypass_enabled=true| DIRECT[Direct LLM call]
+    REQ[Request] --> CHECK{Small context?}
+    CHECK -->|Yes + bypass enabled| DIRECT[Direct LLM call]
     CHECK -->|No| RLM[Full RLM loop]
 
     DIRECT --> FAST[Lower latency]
