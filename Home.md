@@ -25,6 +25,7 @@ Instead of forcing a 1MB log file into a 128K token window, the LLM issues struc
 | [[Design-Patterns]] | Implementation patterns and principles |
 | [[Usage-Guide]] | Getting started and examples |
 | [[Commands-Reference]] | JSON command documentation |
+| [[WASM-Support]] | WASM execution, rust_wasm command, demos |
 | [[API-Reference]] | REST API endpoints |
 | [[Configuration]] | Provider and runtime settings |
 | [[Contributing]] | How to improve this project |

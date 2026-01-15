@@ -44,9 +44,10 @@ graph TB
         LLM[llm_query]
     end
 
-    subgraph "Code Execution"
+    subgraph "Code Execution WASM"
         WASM[wasm]
         WAT[wasm_wat]
+        RUST[rust_wasm]
     end
 
     subgraph "Control Flow"
@@ -348,6 +349,53 @@ Compile and execute WAT (WebAssembly Text) code.
 - Memory limit: 64MB
 - Instruction limit: 1M (fuel metering)
 - No I/O access
+
+### rust_wasm
+
+Compile and execute Rust code as WASM. This is the most powerful command, enabling custom analysis logic.
+
+```json
+{
+  "op": "rust_wasm",
+  "code": "use std::collections::HashMap;\n\npub fn analyze(input: &str) -> String {\n    let count = input.lines().count();\n    format!(\"Lines: {}\", count)\n}",
+  "store": "result"
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `code` | string | Yes | Rust source code |
+| `on` | string | No | Variable to analyze (default: context) |
+| `store` | string | No | Variable name to store result |
+
+**Code Requirements:**
+- Must define: `pub fn analyze(input: &str) -> String`
+- Can use: `std::collections::{HashMap, HashSet, BTreeMap}`
+- Cannot use: filesystem, network, process, or environment APIs
+
+**Example - Count unique values:**
+```json
+{
+  "op": "rust_wasm",
+  "code": "use std::collections::HashSet;\n\npub fn analyze(input: &str) -> String {\n    let unique: HashSet<&str> = input.lines().collect();\n    format!(\"Unique lines: {}\", unique.len())\n}",
+  "store": "unique_count"
+}
+```
+
+**Example - Frequency ranking:**
+```json
+{
+  "op": "rust_wasm",
+  "code": "use std::collections::HashMap;\n\npub fn analyze(input: &str) -> String {\n    let mut counts: HashMap<&str, usize> = HashMap::new();\n    for line in input.lines() {\n        *counts.entry(line).or_insert(0) += 1;\n    }\n    let mut sorted: Vec<_> = counts.into_iter().collect();\n    sorted.sort_by(|a, b| b.1.cmp(&a.1));\n    sorted.iter().take(10)\n        .map(|(k, v)| format!(\"{}: {}\", k, v))\n        .collect::<Vec<_>>().join(\"\\n\")\n}",
+  "store": "ranking"
+}
+```
+
+**Caching:** Compiled modules are cached by source code hash. First compile ~700ms, cache hit ~10ms.
+
+**Security:** Same sandbox as wasm_wat plus source validation to block forbidden APIs.
+
+See [[WASM-Support]] for detailed documentation and examples.
 
 ## Control Flow
 
