@@ -138,6 +138,115 @@ The base LLM describes WHAT to compute in plain English, and a specialized codin
 | `on` | string | No | Variable to analyze (default: full context) |
 | `store` | string | No | Variable name to store result |
 
+## Streaming Reduce for Large Datasets: `rust_wasm_reduce_intent`
+
+For very large datasets (>100KB), the standard `rust_wasm_intent` command may crash due to WASM memory limits. The `rust_wasm_reduce_intent` command solves this by processing data **line by line** using a streaming reduce pattern.
+
+```json
+{
+  "op": "rust_wasm_reduce_intent",
+  "intent": "Count unique IP addresses and rank top 10 most active",
+  "store": "ip_counts"
+}
+```
+
+### How Streaming Reduce Works
+
+Instead of processing all data at once, the coding LLM generates:
+
+1. **State struct** - Holds accumulated values (counts, sums, etc.)
+2. **init_state()** - Initializes empty state
+3. **process_line()** - Processes each line, updating state
+4. **finalize()** - Produces final result from accumulated state
+
+The orchestrator then:
+1. Initializes the WASM module
+2. Feeds data in chunks (default 64KB)
+3. Each chunk is split into lines and processed
+4. Calls finalize to get the result
+
+### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `intent` | string | Yes | Natural language description of what to compute |
+| `on` | string | No | Variable to analyze (default: full context) |
+| `store` | string | No | Variable name to store result |
+| `chunk_size` | number | No | Chunk size in bytes (default: 64KB) |
+
+### Reducible vs Non-Reducible Operations
+
+**✅ REDUCIBLE (can use streaming reduce):**
+
+| Operation | How It Reduces |
+|-----------|---------------|
+| Count | Increment counter per match |
+| Sum | Add to running total |
+| Min/Max | Track current min/max |
+| Mean | Track sum and count, divide in finalize |
+| Frequency counting | Track Vec<(key, count)> |
+| Unique values | Track Vec of seen values |
+| Top-N by frequency | Track frequencies, sort in finalize |
+
+**❌ NOT REDUCIBLE (require all data at once):**
+
+| Operation | Why It Can't Stream | Alternative |
+|-----------|--------------------| ------------|
+| **Median** | Requires sorted access to middle value | Sample first, then compute |
+| **Percentiles** | Requires sorted data | Use approximate algorithms |
+| **Mode** | Need full frequency then max | Can track all frequencies in reduce |
+| **Standard Deviation** | Need two passes (mean then variance) | Use Welford's algorithm |
+
+### Example: Streaming IP Count
+
+The coding LLM generates code like this:
+
+```rust
+struct State {
+    ip_counts: Vec<(String, usize)>,
+}
+
+fn init_state() -> State {
+    State { ip_counts: Vec::new() }
+}
+
+fn process_line(state: &mut State, line: &str) {
+    let ip = word(line, 0).to_string();
+    if ip.is_empty() { return; }
+
+    let mut found = false;
+    for i in 0..state.ip_counts.len() {
+        if eq(&state.ip_counts[i].0, &ip) {
+            state.ip_counts[i].1 += 1;
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        state.ip_counts.push((ip, 1));
+    }
+}
+
+fn finalize(state: &State) -> String {
+    let mut sorted = state.ip_counts.clone();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut result = format!("Unique IPs: {}\n\n", sorted.len());
+    for (i, (ip, count)) in sorted.iter().take(10).enumerate() {
+        result.push_str(&format!("{}. {} ({} requests)\n", i + 1, ip, count));
+    }
+    result
+}
+```
+
+### When to Use Which Command
+
+| Situation | Command |
+|-----------|---------|
+| Context <100KB | `rust_wasm_intent` |
+| Context >100KB or rust_wasm_intent crashes | `rust_wasm_reduce_intent` |
+| Need median/percentiles | Sample data first, then `rust_wasm_intent` |
+| Complex multi-pass analysis | Break into multiple queries |
+
 ## Examples Using Safe Helpers
 
 ### Example 1: Count Substring Occurrences
