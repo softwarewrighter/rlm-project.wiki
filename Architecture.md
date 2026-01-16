@@ -45,6 +45,97 @@ graph TB
     POOL --> ZAI
 ```
 
+## 4-Level Capability Architecture
+
+The RLM system supports 4 capability levels with increasing power and risk. Each level has its own configuration, controls, and extensibility.
+
+```mermaid
+flowchart LR
+    subgraph "Level 1: DSL"
+        DSL[Text Operations]
+        DSL_CMD[slice, lines, regex, find, count]
+    end
+
+    subgraph "Level 2: WASM"
+        WASM[Sandboxed Compute]
+        WASM_CMD[rust_wasm_intent, rust_wasm_mapreduce]
+    end
+
+    subgraph "Level 3: CLI"
+        CLI[Native Binary]
+        CLI_CMD[rust_cli_intent]
+    end
+
+    subgraph "Level 4: LLM"
+        LLM[Delegation]
+        LLM_CMD[llm_query, llm_delegate_chunks]
+    end
+
+    DSL --> DSL_CMD
+    WASM --> WASM_CMD
+    CLI --> CLI_CMD
+    LLM --> LLM_CMD
+
+    DSL_CMD -->|"Very Low Risk"| SAFE[Safe by Default]
+    WASM_CMD -->|"Low Risk"| SAFE
+    CLI_CMD -->|"Medium Risk"| POWER[Explicit Enable]
+    LLM_CMD -->|"Variable Risk"| POWER
+```
+
+### Level Summary
+
+| Level | Name | Default | Risk | Use Case |
+|-------|------|---------|------|----------|
+| 1 | **DSL** | ON | Very Low | Filter/search/slice textual data |
+| 2 | **WASM MapReduce** | ON | Low | Sandboxed computation |
+| 3 | **Rust CLI** | OFF | Medium | Full Rust stdlib, no sandbox |
+| 4 | **LLM Delegation** | OFF | Variable | Chunk-based LLM analysis |
+
+### Level Selection Flow
+
+```mermaid
+flowchart TD
+    QUERY[Query] --> CHECK{Task Type?}
+
+    CHECK -->|Text Search| L1[Level 1: DSL]
+    CHECK -->|Counting/Stats| L2{CLI Enabled?}
+    CHECK -->|Complex Analysis| L3{CLI Enabled?}
+    CHECK -->|Semantic Analysis| L4{LLM Delegation?}
+
+    L2 -->|Yes| CLI2[Level 3: CLI]
+    L2 -->|No| WASM2[Level 2: WASM]
+
+    L3 -->|Yes| CLI3[Level 3: CLI]
+    L3 -->|No| WASM3[Level 2: WASM]
+
+    L4 -->|Yes| LLM4[Level 4: LLM]
+    L4 -->|No| EXTRACT[Extract then Level 1-3]
+
+    L1 --> RESULT[Result]
+    CLI2 --> RESULT
+    CLI3 --> RESULT
+    WASM2 --> RESULT
+    WASM3 --> RESULT
+    LLM4 --> RESULT
+    EXTRACT --> RESULT
+```
+
+### CLI Level Control
+
+```bash
+# Default: DSL + WASM only (safe)
+rlm document.txt "Count errors"
+
+# Enable CLI for large dataset analysis
+rlm large.log "Rank IPs by frequency" --enable-cli
+
+# Enable LLM delegation for semantic analysis
+rlm article.txt "Summarize each section" --enable-llm-delegation
+
+# Enable all levels
+rlm data.txt "Complex query" --enable-all
+```
+
 ## Component Details
 
 ### REST API Layer

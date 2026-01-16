@@ -1,6 +1,6 @@
 # Commands Reference
 
-This page documents all JSON commands available in the RLM orchestrator. The LLM outputs these commands to interact with the context.
+This page documents all JSON commands available in the RLM orchestrator, organized by capability level.
 
 ## Command Format
 
@@ -18,45 +18,64 @@ Multiple commands can be sent per iteration, either as an array or one per line:
 {"op": "count", "what": "lines", "store": "line_count"}
 ```
 
-## Command Categories
+## Commands by Capability Level
 
 ```mermaid
 graph TB
-    subgraph "Context Operations"
-        SLICE[slice]
-        LINES[lines]
-        LEN[len]
+    subgraph "Level 1: DSL (Default ON)"
+        L1_CTX[Context: slice, lines, len]
+        L1_SEARCH[Search: find, regex, count, split]
+        L1_VAR[Variables: set, get, print]
+        L1_CTRL[Control: final, final_var]
     end
 
-    subgraph "Search Operations"
-        FIND[find]
-        REGEX[regex]
-        COUNT[count]
+    subgraph "Level 2: WASM (Default ON)"
+        L2_WASM[Precompiled: wasm]
+        L2_WAT[Direct: wasm_wat]
+        L2_RUST[Rust: rust_wasm, rust_wasm_intent]
+        L2_MR[MapReduce: rust_wasm_mapreduce]
     end
 
-    subgraph "Variable Operations"
-        SET[set]
-        GET[get]
-        PRINT[print]
+    subgraph "Level 3: CLI (Default OFF)"
+        L3_CLI[Native: rust_cli_intent]
     end
 
-    subgraph "Sub-LM Operations"
-        LLM[llm_query]
+    subgraph "Level 4: LLM Delegation (Default OFF)"
+        L4_LLM[Query: llm_query]
+        L4_CHUNK[Chunking: llm_delegate_chunks]
     end
 
-    subgraph "Code Execution WASM"
-        WASM[wasm]
-        WAT[wasm_wat]
-        RUST[rust_wasm]
-    end
-
-    subgraph "Control Flow"
-        FINAL[final]
-        FINALVAR[final_var]
-    end
+    L1_CTX -->|"Very Low Risk"| SAFE[Safe by Default]
+    L1_SEARCH --> SAFE
+    L1_VAR --> SAFE
+    L1_CTRL --> SAFE
+    L2_WASM -->|"Low Risk"| SAFE
+    L2_WAT --> SAFE
+    L2_RUST --> SAFE
+    L2_MR --> SAFE
+    L3_CLI -->|"Medium Risk"| ENABLE[Explicit Enable]
+    L4_LLM -->|"Variable Risk"| ENABLE
+    L4_CHUNK --> ENABLE
 ```
 
-## Context Operations
+## Level 1: DSL Commands
+
+Safe, read-only text operations. **Always enabled by default.**
+
+| Command | Description | Risk |
+|---------|-------------|------|
+| `slice` | Extract character range | Very Low |
+| `lines` | Extract line range | Very Low |
+| `len` | Get length | Very Low |
+| `find` | Find text occurrences | Very Low |
+| `regex` | Pattern matching | Very Low |
+| `count` | Count lines/chars/words | Very Low |
+| `split` | Split by delimiter | Very Low |
+| `set` | Set variable | Very Low |
+| `get` | Get variable | Very Low |
+| `print` | Output value | Very Low |
+| `final` | Return answer | Very Low |
+| `final_var` | Return variable as answer | Very Low |
 
 ### slice
 
@@ -135,8 +154,6 @@ Get the length of the context or a variable.
 // Get length of stored variable
 {"op": "len", "on": "chunk", "store": "chunk_len"}
 ```
-
-## Search Operations
 
 ### find
 
@@ -229,8 +246,6 @@ Split text by a delimiter.
 | `on` | string | No | Variable to split (default: context) |
 | `store` | string | No | Variable name to store result |
 
-## Variable Operations
-
 ### set
 
 Set a variable to a specific value.
@@ -277,128 +292,6 @@ Output a value or variable.
 
 If neither is provided, outputs the last result.
 
-## Sub-LM Operations
-
-### llm_query
-
-Call a sub-LM for semantic analysis.
-
-```json
-{"op": "llm_query", "prompt": "Summarize this code: ${chunk}", "store": "summary"}
-```
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `prompt` | string | Yes | Prompt for the sub-LM (supports variable expansion) |
-| `store` | string | No | Variable name to store response |
-
-**Usage pattern:**
-```json
-// Extract a chunk
-{"op": "slice", "start": 0, "end": 5000, "store": "chunk"}
-
-// Analyze with sub-LM
-{"op": "llm_query", "prompt": "What errors are in this log segment? ${chunk}", "store": "analysis"}
-
-// Use result
-{"op": "final", "answer": "${analysis}"}
-```
-
-**Limits:** Subject to `max_sub_calls` configuration (default: 50).
-
-## Code Execution (WASM)
-
-### wasm
-
-Execute a pre-compiled WASM module.
-
-```json
-{"op": "wasm", "module": "line_counter", "store": "count"}
-```
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `module` | string | Yes | Name of pre-compiled module |
-| `function` | string | No | Function to call (default: "analyze") |
-| `on` | string | No | Variable to use as input (default: context) |
-| `store` | string | No | Variable name to store result |
-
-**Available modules:**
-- `line_counter` - Counts lines in the input
-
-### wasm_wat
-
-Compile and execute WAT (WebAssembly Text) code.
-
-```json
-{
-  "op": "wasm_wat",
-  "wat": "(module (func (export \"analyze\") ...))",
-  "store": "result"
-}
-```
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `wat` | string | Yes | WebAssembly Text format code |
-| `function` | string | No | Function to call (default: "analyze") |
-| `on` | string | No | Variable to use as input (default: context) |
-| `store` | string | No | Variable name to store result |
-
-**Security:** Runs in a sandboxed environment with:
-- Memory limit: 64MB
-- Instruction limit: 1M (fuel metering)
-- No I/O access
-
-### rust_wasm
-
-Compile and execute Rust code as WASM. This is the most powerful command, enabling custom analysis logic.
-
-```json
-{
-  "op": "rust_wasm",
-  "code": "use std::collections::HashMap;\n\npub fn analyze(input: &str) -> String {\n    let count = input.lines().count();\n    format!(\"Lines: {}\", count)\n}",
-  "store": "result"
-}
-```
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `code` | string | Yes | Rust source code |
-| `on` | string | No | Variable to analyze (default: context) |
-| `store` | string | No | Variable name to store result |
-
-**Code Requirements:**
-- Must define: `pub fn analyze(input: &str) -> String`
-- Can use: `std::collections::{HashMap, HashSet, BTreeMap}`
-- Cannot use: filesystem, network, process, or environment APIs
-
-**Example - Count unique values:**
-```json
-{
-  "op": "rust_wasm",
-  "code": "use std::collections::HashSet;\n\npub fn analyze(input: &str) -> String {\n    let unique: HashSet<&str> = input.lines().collect();\n    format!(\"Unique lines: {}\", unique.len())\n}",
-  "store": "unique_count"
-}
-```
-
-**Example - Frequency ranking:**
-```json
-{
-  "op": "rust_wasm",
-  "code": "use std::collections::HashMap;\n\npub fn analyze(input: &str) -> String {\n    let mut counts: HashMap<&str, usize> = HashMap::new();\n    for line in input.lines() {\n        *counts.entry(line).or_insert(0) += 1;\n    }\n    let mut sorted: Vec<_> = counts.into_iter().collect();\n    sorted.sort_by(|a, b| b.1.cmp(&a.1));\n    sorted.iter().take(10)\n        .map(|(k, v)| format!(\"{}: {}\", k, v))\n        .collect::<Vec<_>>().join(\"\\n\")\n}",
-  "store": "ranking"
-}
-```
-
-**Caching:** Compiled modules are cached by source code hash. First compile ~700ms, cache hit ~10ms.
-
-**Security:** Same sandbox as wasm_wat plus source validation to block forbidden APIs.
-
-See [[WASM-Support]] for detailed documentation and examples.
-
-## Control Flow
-
 ### final
 
 Return the final answer and end processing.
@@ -423,6 +316,269 @@ Return a variable's value as the final answer.
 |-----------|------|----------|-------------|
 | `name` | string | Yes | Variable name containing the answer |
 
+---
+
+## Level 2: WASM Commands
+
+Sandboxed computation using WebAssembly. **Enabled by default.**
+
+| Command | Description | Risk |
+|---------|-------------|------|
+| `wasm` | Execute pre-compiled WASM module | Low |
+| `wasm_wat` | Compile and execute WAT code | Low |
+| `rust_wasm` | Compile and execute Rust code | Low |
+| `rust_wasm_intent` | LLM generates Rust from intent | Low |
+| `rust_wasm_mapreduce` | Map-reduce pattern | Low |
+
+**Security Guarantees:**
+- Memory limit: 64MB
+- Instruction limit: 1M (fuel metering)
+- No I/O access (filesystem, network, process)
+- Source code validation blocks forbidden APIs
+
+### wasm
+
+Execute a pre-compiled WASM module.
+
+```json
+{"op": "wasm", "module": "line_counter", "store": "count"}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `module` | string | Yes | Name of pre-compiled module |
+| `function` | string | No | Function to call (default: "analyze") |
+| `on` | string | No | Variable to use as input (default: context) |
+| `store` | string | No | Variable name to store result |
+
+### wasm_wat
+
+Compile and execute WAT (WebAssembly Text) code.
+
+```json
+{
+  "op": "wasm_wat",
+  "wat": "(module (func (export \"analyze\") ...))",
+  "store": "result"
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `wat` | string | Yes | WebAssembly Text format code |
+| `function` | string | No | Function to call (default: "analyze") |
+| `on` | string | No | Variable to use as input (default: context) |
+| `store` | string | No | Variable name to store result |
+
+### rust_wasm
+
+Compile and execute Rust code as WASM.
+
+```json
+{
+  "op": "rust_wasm",
+  "code": "pub fn analyze(input: &str) -> String {\n    let count = input.lines().count();\n    format!(\"Lines: {}\", count)\n}",
+  "store": "result"
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `code` | string | Yes | Rust source code |
+| `on` | string | No | Variable to analyze (default: context) |
+| `store` | string | No | Variable name to store result |
+
+**Code Requirements:**
+- Must define: `pub fn analyze(input: &str) -> String`
+- Can use: `std::collections::{HashMap, HashSet, BTreeMap}`
+- Cannot use: filesystem, network, process, or environment APIs
+
+**Caching:** Compiled modules are cached by source code hash. First compile ~700ms, cache hit ~10ms.
+
+### rust_wasm_intent
+
+LLM generates Rust code from natural language intent. Uses a two-LLM architecture where the orchestration LLM describes the intent and a specialized coding LLM generates the Rust code.
+
+```json
+{
+  "op": "rust_wasm_intent",
+  "intent": "count unique IP addresses and return top 10 by frequency",
+  "store": "ip_ranking"
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `intent` | string | Yes | Natural language description |
+| `on` | string | No | Variable to analyze (default: context) |
+| `store` | string | No | Variable name to store result |
+
+### rust_wasm_mapreduce
+
+Map-reduce pattern for processing data. Most reliable for analysis tasks.
+
+```json
+{
+  "op": "rust_wasm_mapreduce",
+  "map_intent": "extract the IP address from each line",
+  "reduce_intent": "count occurrences and return top 10",
+  "store": "result"
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `map_intent` | string | Yes | How to process each item |
+| `reduce_intent` | string | Yes | How to aggregate results |
+| `on` | string | No | Variable to analyze (default: context) |
+| `store` | string | No | Variable name to store result |
+
+**Example - Error type ranking:**
+```json
+{
+  "op": "rust_wasm_mapreduce",
+  "map_intent": "extract the error type from each log line (e.g., 'ConnectionError', 'TimeoutError')",
+  "reduce_intent": "count each error type and return sorted by frequency, highest first",
+  "store": "error_ranking"
+}
+```
+
+See [[WASM-Support]] for detailed documentation.
+
+---
+
+## Level 3: CLI Commands
+
+Native binary execution. **Disabled by default.** Enable with `--enable-cli`.
+
+| Command | Description | Risk |
+|---------|-------------|------|
+| `rust_cli_intent` | LLM generates native Rust binary | Medium |
+
+**Why use Level 3?**
+- Full Rust standard library (regex, complex string ops)
+- No memory limits
+- Faster for large datasets (>10MB)
+- Avoids WASM limitations (TwoWaySearcher issues)
+
+**Security:**
+- Process isolation only (no WASM sandbox)
+- Source code validation
+- Configurable timeout
+- Future: Docker/seccomp sandboxing
+
+### rust_cli_intent
+
+LLM generates Rust code compiled to a native binary.
+
+```json
+{
+  "op": "rust_cli_intent",
+  "intent": "parse JSON logs and calculate p99 latency",
+  "store": "p99"
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `intent` | string | Yes | Natural language description |
+| `on` | string | No | Variable to analyze (default: context) |
+| `store` | string | No | Variable name to store result |
+
+**Configuration:**
+```toml
+[cli]
+enabled = true
+sandbox_mode = "none"
+timeout_secs = 30
+
+[cli.validation]
+allow_filesystem_read = false
+allow_filesystem_write = false
+allow_network = false
+```
+
+---
+
+## Level 4: LLM Delegation Commands
+
+Chunk-based LLM analysis. **Disabled by default.** Enable with `--enable-llm-delegation`.
+
+| Command | Description | Risk |
+|---------|-------------|------|
+| `llm_query` | Call sub-LLM with prompt | Variable |
+| `llm_delegate_chunks` | Process chunks with LLM | Variable |
+
+**Why use Level 4?**
+- Semantic understanding required
+- Summarization tasks
+- Entity extraction
+- Tasks that can't be solved deterministically
+
+**Considerations:**
+- Non-deterministic results
+- Higher latency (LLM API calls)
+- Cost per call
+- Privacy (data sent to LLM provider)
+
+### llm_query
+
+Call a sub-LLM for semantic analysis.
+
+```json
+{"op": "llm_query", "prompt": "Summarize this code: ${chunk}", "store": "summary"}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `prompt` | string | Yes | Prompt for the sub-LLM (supports variable expansion) |
+| `store` | string | No | Variable name to store response |
+
+**Usage pattern:**
+```json
+// Extract a chunk
+{"op": "slice", "start": 0, "end": 5000, "store": "chunk"}
+
+// Analyze with sub-LM
+{"op": "llm_query", "prompt": "What errors are in this log segment? ${chunk}", "store": "analysis"}
+
+// Use result
+{"op": "final", "answer": "${analysis}"}
+```
+
+**Limits:** Subject to `max_sub_calls` configuration (default: 50).
+
+### llm_delegate_chunks
+
+Process content in chunks with LLM (future command).
+
+```json
+{
+  "op": "llm_delegate_chunks",
+  "prompt": "Summarize this section",
+  "chunk_strategy": "paragraph",
+  "store": "summaries"
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `prompt` | string | Yes | Prompt for each chunk |
+| `chunk_strategy` | string | No | `fixed`, `semantic`, `paragraph` |
+| `store` | string | No | Variable name to store results |
+
+**Configuration:**
+```toml
+[llm_delegation]
+enabled = true
+chunk_size = 4096
+overlap = 256
+max_chunks = 100
+privacy_mode = "local"  # "local", "cloud", "hybrid"
+```
+
+---
+
 ## Special Variables
 
 | Variable | Description |
@@ -444,36 +600,33 @@ Variables can be referenced in strings using:
 {"op": "final", "answer": "Found $count errors"}
 ```
 
-## Command Workflow Example
+## Level Selection Flow
 
 ```mermaid
-sequenceDiagram
-    participant LLM as Root LLM
-    participant E as Executor
-    participant V as Variables
+flowchart TD
+    QUERY[Query] --> CHECK{Task Type?}
 
-    LLM->>E: {"op": "len", "store": "total"}
-    E->>V: total = 254321
-    E-->>LLM: 254321
+    CHECK -->|Text Search| L1[Level 1: DSL]
+    CHECK -->|Counting/Stats| L2{CLI Enabled?}
+    CHECK -->|Complex Analysis| L3{CLI Enabled?}
+    CHECK -->|Semantic Analysis| L4{LLM Delegation?}
 
-    LLM->>E: {"op": "find", "text": "ERROR"}
-    E->>V: last = positions
-    E-->>LLM: Found 42 occurrences
+    L2 -->|Yes| CLI2[Level 3: CLI]
+    L2 -->|No| WASM2[Level 2: WASM]
 
-    LLM->>E: {"op": "count", "what": "matches", "store": "error_count"}
-    E->>V: error_count = 42
-    E-->>LLM: 42
+    L3 -->|Yes| CLI3[Level 3: CLI]
+    L3 -->|No| WASM3[Level 2: WASM]
 
-    LLM->>E: {"op": "lines", "start": 0, "end": 100, "store": "header"}
-    E->>V: header = first 100 lines
-    E-->>LLM: (stored)
+    L4 -->|Yes| LLM4[Level 4: LLM]
+    L4 -->|No| EXTRACT[Extract then Level 1-3]
 
-    LLM->>E: {"op": "llm_query", "prompt": "Summarize: ${header}", "store": "summary"}
-    E->>V: summary = LLM response
-    E-->>LLM: Summary text
-
-    LLM->>E: {"op": "final", "answer": "Found ${error_count} errors. ${summary}"}
-    E-->>LLM: DONE
+    L1 --> RESULT[Result]
+    CLI2 --> RESULT
+    CLI3 --> RESULT
+    WASM2 --> RESULT
+    WASM3 --> RESULT
+    LLM4 --> RESULT
+    EXTRACT --> RESULT
 ```
 
 ## Error Handling
@@ -488,19 +641,32 @@ Commands may return errors:
 | `MaxSubCalls` | Too many llm_query calls |
 | `WasmError` | WASM execution failed |
 | `LlmError` | Sub-LM call failed |
+| `LevelDisabled` | Command requires disabled level |
 
 On error, the orchestrator records the error in history and continues to the next iteration (allowing the LLM to recover).
 
 ## Best Practices
 
-1. **Store intermediate results** - Use `store` to save values for later
-2. **Use count after regex/find** - Get match counts with `what: "matches"`
-3. **Expand variables in prompts** - Use `${var}` for sub-LM queries
-4. **Use negative indices** - `-20` is clearer than calculating from length
+1. **Use the lowest level that can accomplish the task**
+   - Simple extraction -> Level 1 (DSL)
+   - Frequency counting -> Level 2 (WASM)
+   - Complex analysis -> Level 3 (CLI) if enabled
+   - Semantic tasks -> Level 4 (LLM) if enabled
+
+2. **Store intermediate results** - Use `store` to save values for later
+
+3. **Use count after regex/find** - Get match counts with `what: "matches"`
+
+4. **Expand variables in prompts** - Use `${var}` for sub-LM queries
+
 5. **Limit llm_query calls** - Each counts against the sub-call limit
+
+6. **Prefer WASM over CLI** - WASM is sandboxed, CLI is not
 
 ## Related Pages
 
-- [[Architecture]] - System overview
+- [[Architecture]] - System overview with 4-level architecture
+- [[Configuration]] - Level configuration options
 - [[Usage-Guide]] - Getting started
 - [[API-Reference]] - REST API documentation
+- [[WASM-Support]] - Detailed WASM documentation
