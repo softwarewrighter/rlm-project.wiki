@@ -13,93 +13,222 @@ flowchart TD
         LIMIT[Limited to predefined operations]
     end
 
-    subgraph "WASM-Enhanced RLM"
-        RUST[rust_wasm: Write Rust code]
+    subgraph "Two-LLM Code Generation"
+        BASE[Base LLM: Describe WHAT to compute]
+        CODING[Coding LLM: Generate safe Rust]
         COMPILE[Compile to WASM]
         EXEC[Execute in sandbox]
-        CUSTOM[Custom analysis logic]
     end
 
     FIND --> LIMIT
     REGEX --> LIMIT
     COUNT --> LIMIT
 
-    RUST --> COMPILE
+    BASE --> CODING
+    CODING --> COMPILE
     COMPILE --> EXEC
-    EXEC --> CUSTOM
 ```
 
 ## Why WASM?
 
 | Challenge | Text Commands | WASM Solution |
 |-----------|---------------|---------------|
-| Count unique IPs | Multiple regex + manual counting | Single HashMap aggregation |
+| Count unique IPs | Multiple regex + manual counting | Vec-based aggregation |
 | Rank by frequency | Not possible | Sort and format in one pass |
 | Complex filtering | Chained commands | Custom logic in Rust |
 | Statistical analysis | Limited | Full numeric operations |
 
-## The `rust_wasm` Command
+## WASM Environment Constraints
 
-The `rust_wasm` command allows the LLM to write Rust code that gets compiled to WASM and executed securely.
+**CRITICAL:** Rust code runs in a WASM sandbox with limited memory. Many standard Rust operations cause panics in this environment.
 
-### Basic Structure
+### Why These Constraints Exist
+
+Rust's standard library string methods (`.contains()`, `.find()`, `.split()`, etc.) use an algorithm called **TwoWaySearcher** for pattern matching. This algorithm can panic when running in WASM due to memory constraints.
+
+Similarly, **HashMap**, **HashSet**, and **BTreeMap** can panic in WASM due to their memory allocation patterns.
+
+### Forbidden Operations (Will Crash)
+
+| Forbidden | Safe Alternative |
+|-----------|------------------|
+| `.contains()` | `has(s, "pattern")` |
+| `.find()` / `.rfind()` | `after(s, "pat")` / `before(s, "pat")` |
+| `.split()` / `.split_once()` | `word(s, n)` or iterate with `after()` |
+| `.matches()` / `.match_indices()` | Loop with `has()` |
+| `.replace()` / `.replacen()` | Build new string with `format!()` |
+| `.strip_prefix()` / `.strip_suffix()` | `after()` / `before()` |
+| `==` for strings | `eq(a, b)` |
+| `HashMap` / `HashSet` / `BTreeMap` | `Vec<(String, usize)>` |
+| `.unwrap()` | `.unwrap_or()` / `.unwrap_or_default()` |
+
+## Safe Helper Functions
+
+RLM provides byte-level helper functions that work safely in WASM:
+
+```rust
+// Check if string contains pattern
+has(s, "pattern") -> bool
+
+// Count occurrences of pattern in string
+count(s, "pattern") -> usize
+
+// Get text after first occurrence of pattern
+after(s, "pattern") -> &str
+
+// Get text before first occurrence of pattern
+before(s, "pattern") -> &str
+
+// Get nth whitespace-separated word (0-indexed)
+word(s, n) -> &str
+
+// Get substring by byte position
+slice(s, start, end) -> &str
+
+// Parse integer (returns 0 on failure)
+parse_int(s) -> i64
+
+// Compare strings for equality
+eq(a, b) -> bool
+
+// Extract all integers from string
+extract_ints(s) -> Vec<i64>
+```
+
+## Safe Standard Library Operations
+
+These Rust operations work safely in WASM:
+
+```rust
+// Collections
+Vec, Vec::new(), .push(), .len(), indexing
+
+// String basics
+.lines() iterator
+.trim(), .to_string(), .is_empty(), .len()
+format!(), .push_str()
+
+// Iterators
+.iter(), .map(), .filter(), .collect()
+.sort_by() for sorting
+
+// Joining (use this instead of .join() on strings)
+.collect::<Vec<_>>().join("\n")
+```
+
+## The `rust_wasm_intent` Command
+
+The preferred way to generate WASM code is via the two-LLM architecture:
 
 ```json
 {
-  "op": "rust_wasm",
-  "code": "use std::collections::HashMap;\n\npub fn analyze(input: &str) -> String {\n    // Your analysis code here\n    let count = input.lines().count();\n    format!(\"Lines: {}\", count)\n}",
-  "store": "result"
+  "op": "rust_wasm_intent",
+  "intent": "Count occurrences of each error type after [ERROR] marker and sort by frequency",
+  "store": "counts"
 }
 ```
+
+The base LLM describes WHAT to compute in plain English, and a specialized coding LLM generates safe Rust code.
 
 ### Parameters
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `code` | string | Yes | Rust source code with `analyze(input: &str) -> String` function |
+| `intent` | string | Yes | Natural language description of what to compute |
 | `on` | string | No | Variable to analyze (default: full context) |
 | `store` | string | No | Variable name to store result |
 
-### Code Requirements
+## Examples Using Safe Helpers
 
-The Rust code must:
-
-1. Define a function: `pub fn analyze(input: &str) -> String`
-2. Return a String result
-3. Not use forbidden APIs (filesystem, network, etc.)
-
-### Available Imports
+### Example 1: Count Substring Occurrences
 
 ```rust
-use std::collections::HashMap;
-use std::collections::HashSet;
-use std::collections::BTreeMap;
+pub fn analyze(input: &str) -> String {
+    let smith = count(input, "Smith");
+    let brown = count(input, "Brown");
+    let wilson = count(input, "Wilson");
+    format!("Smith: {}, Brown: {}, Wilson: {}", smith, brown, wilson)
+}
+```
+
+### Example 2: Rank Error Types by Frequency
+
+```rust
+pub fn analyze(input: &str) -> String {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+
+    for line in input.lines() {
+        if has(line, "[ERROR]") {
+            let err_type = word(after(line, "[ERROR] "), 0).to_string();
+            if !err_type.is_empty() {
+                // Find or insert in Vec (replaces HashMap)
+                let mut found = false;
+                for i in 0..counts.len() {
+                    if eq(&counts[i].0, &err_type) {
+                        counts[i].1 += 1;
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    counts.push((err_type, 1));
+                }
+            }
+        }
+    }
+
+    // Sort by count descending
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+
+    counts.iter()
+        .map(|(k, c)| format!("{}: {}", k, c))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+```
+
+### Example 3: Sum Numbers After a Pattern
+
+```rust
+pub fn analyze(input: &str) -> String {
+    let mut sum: i64 = 0;
+    for line in input.lines() {
+        if has(line, "value:") {
+            let val = parse_int(word(after(line, "value:"), 0).trim());
+            sum += val;
+        }
+    }
+    sum.to_string()
+}
+```
+
+### Example 4: Count Lines Matching Pattern
+
+```rust
+pub fn analyze(input: &str) -> String {
+    let count = input.lines().filter(|l| has(l, "WARNING")).count();
+    count.to_string()
+}
 ```
 
 ## Execution Flow
 
 ```mermaid
 sequenceDiagram
-    participant LLM as Root LLM
+    participant BASE as Base LLM
     participant ORCH as Orchestrator
+    participant CODE as Coding LLM
     participant COMP as Rust Compiler
-    participant CACHE as WASM Cache
     participant RT as WASM Runtime
 
-    LLM->>ORCH: rust_wasm command with code
-    ORCH->>CACHE: Check cache for code hash
-
-    alt Cache Hit
-        CACHE-->>ORCH: Return cached module
-    else Cache Miss
-        ORCH->>COMP: rustc --target wasm32
-        COMP-->>ORCH: WASM binary
-        ORCH->>CACHE: Store in cache
-    end
-
+    BASE->>ORCH: rust_wasm_intent with description
+    ORCH->>CODE: Generate Rust from intent
+    CODE-->>ORCH: Safe Rust code
+    ORCH->>COMP: rustc --target wasm32
+    COMP-->>ORCH: WASM binary
     ORCH->>RT: Execute with input
     RT-->>ORCH: String result
-    ORCH-->>LLM: Output to iteration
+    ORCH-->>BASE: Output to next iteration
 ```
 
 ## Security Model
@@ -117,7 +246,6 @@ flowchart TB
     subgraph "Resource Limits"
         FUEL[Fuel: 1M instructions]
         MEM[Memory: 64MB max]
-        TIME[Implicit timeout via fuel]
     end
 
     subgraph "Blocked Access"
@@ -131,7 +259,6 @@ flowchart TB
     WASM --> RUNTIME
     RUNTIME --> FUEL
     RUNTIME --> MEM
-    RUNTIME --> TIME
 
     RUNTIME -.->|Blocked| FS
     RUNTIME -.->|Blocked| NET
@@ -139,7 +266,7 @@ flowchart TB
     RUNTIME -.->|Blocked| PROC
 ```
 
-### Forbidden Patterns
+### Security Validations
 
 The compiler rejects code containing:
 
@@ -150,133 +277,21 @@ The compiler rejects code containing:
 - `extern crate` - External crates
 - `include!`, `include_str!`, `include_bytes!` - File inclusion
 
+### WASM-Safety Validations
+
+The compiler also rejects code using forbidden string operations:
+
+- `.contains()`, `.find()`, `.split()`, `.matches()`, `.replace()`
+- These are rejected at compile time with suggestions for safe alternatives
+
 ## Caching System
 
 Compiled WASM modules are cached to avoid recompilation:
-
-```mermaid
-flowchart LR
-    subgraph "Cache Layers"
-        MEM[Memory Cache LRU]
-        DISK[Optional Disk Cache]
-    end
-
-    subgraph "Cache Key"
-        HASH[SHA-256 of source code]
-    end
-
-    CODE[Rust Code] --> HASH
-    HASH --> MEM
-    MEM -->|miss| DISK
-    DISK -->|miss| COMPILE[Compile]
-    COMPILE --> MEM
-    COMPILE --> DISK
-```
 
 **Cache benefits:**
 - First compilation: ~700ms
 - Cache hit: ~10ms
 - LRU eviction keeps memory bounded
-
-## Pre-built WASM Library
-
-RLM includes pre-compiled WASM tools for common operations:
-
-| Tool | Description | Usage |
-|------|-------------|-------|
-| `count_lines` | Count total lines | `{"op": "wasm", "module": "count_lines"}` |
-| `count_lines_matching` | Count lines matching pattern | With `pattern` parameter |
-| `word_frequency` | Word frequency analysis | Returns top N words |
-| `statistics` | Numeric statistics | Mean, median, std dev |
-| `categorize_lines` | Group lines by prefix | Category counts |
-
-### Using Pre-built Tools
-
-```json
-{"op": "wasm", "module": "word_frequency", "store": "freq"}
-```
-
-## Examples
-
-### Example 1: Count Unique IP Addresses
-
-```json
-{
-  "op": "rust_wasm",
-  "code": "use std::collections::HashSet;\n\npub fn analyze(input: &str) -> String {\n    let ips: HashSet<&str> = input\n        .lines()\n        .filter_map(|line| {\n            line.split_whitespace()\n                .find(|word| {\n                    word.split('.')\n                        .filter_map(|p| p.parse::<u8>().ok())\n                        .count() == 4\n                })\n        })\n        .collect();\n    format!(\"Unique IPs: {}\", ips.len())\n}",
-  "store": "ip_count"
-}
-```
-
-### Example 2: Rank Errors by Frequency
-
-```json
-{
-  "op": "rust_wasm",
-  "code": "use std::collections::HashMap;\n\npub fn analyze(input: &str) -> String {\n    let mut counts: HashMap<&str, usize> = HashMap::new();\n    \n    for line in input.lines() {\n        if let Some(start) = line.find('[') {\n            if let Some(end) = line.find(']') {\n                let error_type = &line[start+1..end];\n                *counts.entry(error_type).or_insert(0) += 1;\n            }\n        }\n    }\n    \n    let mut sorted: Vec<_> = counts.into_iter().collect();\n    sorted.sort_by(|a, b| b.1.cmp(&a.1));\n    \n    sorted\n        .iter()\n        .enumerate()\n        .map(|(i, (err, count))| format!(\"{}. {}: {}\", i+1, err, count))\n        .collect::<Vec<_>>()\n        .join(\"\\n\")\n}",
-  "store": "error_ranking"
-}
-```
-
-### Example 3: Response Time Percentiles
-
-```json
-{
-  "op": "rust_wasm",
-  "code": "pub fn analyze(input: &str) -> String {\n    let mut times: Vec<f64> = input\n        .lines()\n        .filter_map(|line| {\n            line.split_whitespace()\n                .find(|w| w.ends_with(\"ms\"))\n                .and_then(|w| w.trim_end_matches(\"ms\").parse().ok())\n        })\n        .collect();\n    \n    if times.is_empty() {\n        return \"No timing data found\".to_string();\n    }\n    \n    times.sort_by(|a, b| a.partial_cmp(b).unwrap());\n    let len = times.len();\n    \n    let p50 = times[len / 2];\n    let p95 = times[(len as f64 * 0.95) as usize];\n    let p99 = times[(len as f64 * 0.99) as usize];\n    \n    format!(\"p50: {:.1}ms, p95: {:.1}ms, p99: {:.1}ms\", p50, p95, p99)\n}",
-  "store": "percentiles"
-}
-```
-
-## Demo: Error Ranking Comparison
-
-This demo compares a small local LLM vs DeepSeek on a complex analytical query.
-
-**Query:** "rank the errors from most often to least often found in the logs"
-
-### Results
-
-| Metric | llama3.2:3b (Ollama) | DeepSeek (LiteLLM) |
-|--------|----------------------|--------------------|
-| Iterations | 20 (no answer) | 4 |
-| Total Time | ~6 min | 44 sec |
-| Tokens | 67,600 | 13,250 |
-| WASM used | No | Yes |
-| Success | No | Yes |
-
-### DeepSeek Output
-
-```
-Error Type Rankings (most to least frequent):
-============================================
-1. AuthenticationFailed: 13 occurrences
-2. RequestFailed: 11 occurrences
-3. ConnectionTimeout: 10 occurrences
-4. ValidationError: 9 occurrences
-5. OtherError: 8 occurrences
-```
-
-### Key Insight
-
-DeepSeek immediately recognized that `rust_wasm` was the right tool for aggregation and ranking, while the smaller model struggled with basic text commands.
-
-## Running the Demos
-
-```bash
-cd rlm-orchestrator
-
-# IP Analysis Demo (works well with small models)
-../demos/wasm-advantage/demo-ip-analysis.sh -v
-
-# Error Ranking Demo (requires capable model)
-../demos/wasm-advantage/demo-error-ranking.sh -v
-
-# With DeepSeek via LiteLLM
-cargo run --release --bin rlm -- \
-    ../demos/wasm-advantage/sample.log \
-    "rank the errors from most often to least often" \
-    --litellm -m deepseek/deepseek-chat -v
-```
 
 ## Configuration
 
@@ -289,7 +304,11 @@ rust_wasm_enabled = true # Enable rust_wasm command
 fuel_limit = 1000000     # Max instructions
 memory_limit = 67108864  # 64MB max memory
 cache_size = 100         # Max cached modules
-cache_dir = "/tmp/rlm-wasm-cache"  # Optional disk cache
+
+# Code generation LLM (for rust_wasm_intent)
+codegen_provider = "litellm"
+codegen_url = "http://localhost:4000"
+codegen_model = "deepseek/deepseek-coder"
 ```
 
 ## Troubleshooting
@@ -302,16 +321,34 @@ The `rust_wasm` command requires rustc with the `wasm32-unknown-unknown` target:
 rustup target add wasm32-unknown-unknown
 ```
 
-### "Compilation failed"
+### "WASM-unsafe string operation"
 
-Common issues:
-1. Missing `pub fn analyze(input: &str) -> String`
-2. Using forbidden APIs
-3. Syntax errors in Rust code
+Your code uses a forbidden operation. Replace with safe helper:
+- `.contains()` → `has()`
+- `.find()` → `after()` / `before()`
+- `.split()` → `word()` or iterate with `after()`
+- `HashMap` → `Vec<(String, usize)>`
 
 ### "Fuel exhausted"
 
 The code exceeded the instruction limit. Optimize the algorithm or increase `fuel_limit`.
+
+## Future Ideas
+
+### Action-to-Function Mapping Table
+
+A planned enhancement is to provide the coding LLM with a structured table mapping common analytical actions to the appropriate helper functions:
+
+| Action | Helper Function | Example |
+|--------|----------------|---------|
+| Check if text contains pattern | `has(s, pat)` | `if has(line, "ERROR")` |
+| Count pattern occurrences | `count(s, pat)` | `count(input, "Smith")` |
+| Extract text after marker | `after(s, pat)` | `after(line, ":")` |
+| Get specific word | `word(s, n)` | `word(line, 2)` |
+| Parse number | `parse_int(s)` | `parse_int(word(line, 0))` |
+| Count with frequency tracking | Vec + eq pattern | See Example 2 |
+
+This would help the coding LLM choose the right approach for each analytical task.
 
 ## Related Pages
 
